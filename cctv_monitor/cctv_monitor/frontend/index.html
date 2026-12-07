@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CCTV Activity Monitor</title>
+<link rel="stylesheet" href="/static/app.css?v=20261203-1">
+</head>
+<body>
+<div id="login" class="login hidden">
+  <form id="login-form" class="login-card" autocomplete="on">
+    <h1>CCTV Activity Monitor</h1>
+    <p class="muted">Sign in to review detections and reports.</p>
+    <label>Username<input name="username" autocomplete="username" required></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <div id="login-err" class="err"></div>
+    <button class="btn primary" type="submit">Sign in</button>
+  </form>
+</div>
+
+<div id="app" class="app hidden">
+  <aside class="side">
+    <div class="brand"><span class="rec"></span> CCTV Monitor</div>
+    <nav id="nav">
+      <a href="#/dashboard" data-r="dashboard">Dashboard</a>
+      <a href="#/process" data-r="process">Process videos</a>
+      <a href="#/detections" data-r="detections">Detections</a>
+      <a href="#/log" data-r="log">Activity log</a>
+      <a href="#/reports" data-r="reports">Daily reports</a>
+    </nav>
+    <div class="side-foot">
+      <div id="sys" class="muted small"></div>
+      <button id="logout" class="btn ghost small">Sign out</button>
+    </div>
+  </aside>
+  <main id="view" class="view" tabindex="-1"></main>
+</div>
+
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true"><div class="modal-card" id="modal-body"></div></div>
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js?v=20261204-1"></script>
+</body>
+</html>

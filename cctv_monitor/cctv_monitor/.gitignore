@@ -1,0 +1,16 @@
+.env
+__pycache__/
+.pytest_cache/
+data/evidence/
+data/logs/
+data/reports/
+data/benchmarks/
+data/backups/
+data/processed_videos/
+data/upload_staging/
+data/video_uploads/
+data/tmp_job*/
+models/*.onnx
+models/*.pt
+data/reference_faces/*/
+.env

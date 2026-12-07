@@ -1,0 +1,32 @@
+# --- Web / API ---
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+PyJWT>=2.8
+python-dotenv>=1.0
+
+# --- Database (PostgreSQL primary) ---
+SQLAlchemy>=2.0
+psycopg2-binary>=2.9
+
+# --- Video / vision ---
+# OpenCV must be 4.x: YuNet (FaceDetectorYN) and SFace (FaceRecognizerSF) are used from cv2.
+opencv-python-headless>=4.9,<5
+opencv-python>=4.9,<5        # required by InsightFace; keep aligned with the headless runtime
+numpy>=1.26
+Pillow>=10.0
+onnxruntime>=1.17          # use onnxruntime-gpu instead on CUDA machines
+insightface>=2.1,<3          # buffalo_l face detection and recognition embeddings
+imageio-ffmpeg>=0.4.9      # bundled ffmpeg used as fallback decoder for unusual codecs/containers
+rapidocr>=3.10.0  # read visible CCTV date/time overlays
+
+# --- Person detection / pose / ByteTrack ---
+# NOTE: Ultralytics is AGPL-3.0 licensed. Review licence terms for commercial/internal deployment.
+ultralytics>=8.2           # pulls in torch; install a CUDA build of torch first for GPU
+
+# --- Reports ---
+reportlab>=4.0
+openpyxl>=3.1
+
+# --- Runtime monitoring ---
+psutil>=5.9

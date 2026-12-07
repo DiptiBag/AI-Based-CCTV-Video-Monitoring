@@ -1,0 +1,10 @@
+# ByteTrack settings tuned for CCTV analysed near 0.5–1 FPS.
+# track_buffer is in sampled frames; PersonTracker scales it from a 90s wall-clock target
+# so higher sample_fps does not silently shorten identity retention.
+tracker_type: bytetrack
+track_high_thresh: 0.45
+track_low_thresh: 0.12
+new_track_thresh: 0.5
+track_buffer: 90       # baseline frames (~90 s at 1 FPS); runtime scales with sample_fps
+match_thresh: 0.85
+fuse_score: true
