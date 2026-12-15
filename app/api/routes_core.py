@@ -190,6 +190,9 @@ async def upload_videos(files: list[UploadFile] = File(...), camera_id: str | No
     staged_chunks: list[Path] = []
     staged_manifests: list[Path] = []
     published: list[Path] = []
+    destinations: list[Path] = []
+    manifest_destinations: list[Path] = []
+    uploaded_file_count = 0
     try:
         for index, upload in enumerate(files, 1):
             name = Path((upload.filename or "").replace("\\", "/")).name
@@ -224,6 +227,7 @@ async def upload_videos(files: list[UploadFile] = File(...), camera_id: str | No
             staged_manifests.extend(manifests)
         if not staged_chunks:
             raise RuntimeError("no valid video chunks were rebuilt")
+        uploaded_file_count = len(sources)
         output_root = chunk_output_root("batch", upload_id)
         destinations = [
             output_root / Path(path).parent.name / Path(path).name for path in staged_chunks
@@ -248,9 +252,22 @@ async def upload_videos(files: list[UploadFile] = File(...), camera_id: str | No
             dest.parent.mkdir(parents=True, exist_ok=True)
             upload_sessions.replace_with_retry(source, dest)
             published.append(dest)
+        # Form upload is streaming/temp-only: drop staged originals once chunks exist.
+        # Chunks remain under temp_processing until the analysis job finishes and cleans them.
+        for original in sources:
+            try:
+                original.unlink(missing_ok=True)
+            except OSError:
+                pass
+        sources = []
     except (VideoReadError, ValueError, RuntimeError, OSError) as e:
         for path in published:
             path.unlink(missing_ok=True)
+        for original in sources:
+            try:
+                original.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise HTTPException(422, str(e)) from e
     finally:
         try:
@@ -259,9 +276,9 @@ async def upload_videos(files: list[UploadFile] = File(...), camera_id: str | No
         finally:
             shutil.rmtree(batch_dir, ignore_errors=True)
     return {
-        "uploaded_files": len(sources),
+        "uploaded_files": uploaded_file_count,
         "total_videos": len(destinations),
-        "originals": [str(path) for path in sources],
+        "originals": [],
         "chunks": [str(path) for path in destinations],
         "manifests": [str(path) for path in manifest_destinations],
         "chunks_dir": str(output_root),

@@ -19,6 +19,59 @@ def test_chunk_output_root_is_under_data_temp_processing(tmp_path, monkeypatch):
     assert root.is_dir()
 
 
+def test_cleanup_finds_upload_session_token_nested_under_source_camera_dirs(tmp_path, monkeypatch):
+    """Start Analysis uses a fresh preparation_id; chunks still live under upload_<session>."""
+    data = tmp_path / "data"
+    staging = data / "upload_staging"
+    temp = data / "temp_processing"
+    monkeypatch.setattr(settings, "data_dir", data)
+    monkeypatch.setattr(settings, "upload_staging_dir", staging)
+    monkeypatch.setattr(settings, "temp_processing_dir", temp)
+    monkeypatch.setattr(settings, "evidence_dir", data / "evidence")
+    init_schema()
+
+    session = "a" * 32
+    prep = "b" * 32
+    chunk_dir = temp / "chunks" / f"upload_{session}" / "source_0001" / "CAM-01"
+    chunk_dir.mkdir(parents=True)
+    chunk = chunk_dir / "cam_chunk_001.mp4"
+    chunk.write_bytes(b"fake-chunk")
+    (chunk_dir / "cam.manifest.json").write_text("{}", encoding="utf-8")
+    session_dir = staging / ".upload_sessions" / session
+    session_dir.mkdir(parents=True)
+    (session_dir / "state.json").write_text("{}", encoding="utf-8")
+    (session_dir / "source_0001.mp4").write_bytes(b"original")
+
+    with SessionLocal() as db:
+        job = VideoJob(
+            status="completed",
+            finished_at=datetime.now(),
+            total_videos=1,
+            done_videos=1,
+            params={"preparation_id": prep},
+        )
+        db.add(job)
+        db.flush()
+        db.add(JobVideo(
+            job_id=job.id, sort_key=0, path=str(chunk), camera_id="CAM-01",
+            status="done", size_bytes=chunk.stat().st_size,
+        ))
+        db.commit()
+        job_id = job.id
+
+    result = tc.cleanup_job_temp_storage(job_id, reason="test_nested_upload")
+    assert result.get("skipped") is None
+    assert session in (result.get("related_tokens") or [])
+    assert not chunk.exists()
+    assert not (temp / "chunks" / f"upload_{session}").exists()
+    assert not session_dir.exists()
+    with SessionLocal() as db:
+        job = db.get(VideoJob, job_id)
+        db.query(JobVideo).filter_by(job_id=job_id).delete()
+        db.delete(job)
+        db.commit()
+
+
 def test_cleanup_job_removes_chunks_originals_and_scrubs_db(tmp_path, monkeypatch):
     data = tmp_path / "data"
     staging = data / "upload_staging"
@@ -125,7 +178,7 @@ def test_orphan_cleanup_removes_stale_unlinked_temp_dirs(tmp_path, monkeypatch):
         db.add(VideoJob(status="running", total_videos=1, params={"preparation_id": active_token}))
         db.commit()
 
-    result = tc.cleanup_orphaned_temp_storage(max_age_s=24 * 3600)
+    result = tc.cleanup_orphaned_temp_storage(max_age_s=2 * 3600)
     assert not stale.exists()
     assert active_dir.exists()
     assert str(stale) in result["removed"]

@@ -121,6 +121,16 @@ def create_job(paths: list[str], recursive: bool = True, params: dict | None = N
     if video_remarks is not None:
         video_remarks = str(video_remarks).strip() or None
 
+    # Large-upload Start Analysis often uses a fresh preparation_id while chunks still live under
+    # upload_<session_id>. Record every temp token embedded in chunk paths so cleanup can find them.
+    from .temp_cleanup import discover_temp_tokens_from_paths
+    temp_tokens = set(discover_temp_tokens_from_paths(item[3] for item in items))
+    prep = params.get("preparation_id")
+    if isinstance(prep, str) and len(prep) == 32:
+        temp_tokens.add(prep)
+    if temp_tokens:
+        params["temp_storage_tokens"] = sorted(temp_tokens)
+
     with SessionLocal() as db:
         job = VideoJob(
             status="queued", params=params, total_videos=len(items),

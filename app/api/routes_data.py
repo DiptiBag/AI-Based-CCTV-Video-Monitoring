@@ -82,23 +82,22 @@ def upsert_employee(body: EmployeeIn, user: str = Auth):
 
 @router.post("/employees/{employee_id}/faces")
 async def add_reference_face(employee_id: str, file: UploadFile = File(...), user: str = Auth):
-    """Reference photo upload (employee photos only - CCTV videos are never uploaded)."""
-    from ..pipeline.identity import enroll_image
+    """Reference photo upload — processed in memory; no photo file is kept on disk."""
+    from ..pipeline.identity import enroll_image_bytes
     from ..vision.faces import FaceEngine
+    payload = await file.read()
+    await file.close()
     with SessionLocal() as db:
         if db.get(Employee, employee_id) is None:
             raise HTTPException(404, "unknown employee")
-        d = settings.reference_faces_dir / employee_id
-        d.mkdir(parents=True, exist_ok=True)
-        dest = d / Path(file.filename or "ref.jpg").name
-        dest.write_bytes(await file.read())
         try:
-            ok, msg = enroll_image(db, FaceEngine(), employee_id, dest)
+            ok, msg = enroll_image_bytes(
+                db, FaceEngine(), employee_id, payload, label=file.filename or "ref.jpg",
+            )
         except FileNotFoundError as e:
             raise HTTPException(503, str(e))
         db.commit()
     if not ok:
-        dest.unlink(missing_ok=True)
         raise HTTPException(422, msg)
     return {"ok": True, "message": msg}
 

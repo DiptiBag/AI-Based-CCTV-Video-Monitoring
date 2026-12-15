@@ -389,7 +389,8 @@ def test_api_flow(tmp_root, monkeypatch):
         upload_result = uploaded.json()
         assert upload_result["total_videos"] == 1 and upload_result["uploaded_files"] == 1
         assert len(upload_result["manifests"]) == 1 and Path(upload_result["manifests"][0]).is_file()
-        assert Path(upload_result["originals"][0]).is_file()
+        # Form upload deletes staged originals after chunking so disk stays clean.
+        assert upload_result["originals"] == []
         assert Path(upload_result["chunks"][0]).is_file()
         assert settings.temp_processing_dir / "chunks" in Path(upload_result["chunks"][0]).parents
         assert Path(upload_result["chunks_dir"]).parent == settings.temp_processing_dir / "chunks"

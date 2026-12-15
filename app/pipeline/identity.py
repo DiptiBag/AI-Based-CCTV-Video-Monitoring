@@ -162,15 +162,20 @@ def _file_hash(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def enroll_image(db: Session, faces, employee_id: str, path: Path) -> tuple[bool, str]:
-    """Embed the largest face found in a reference photo. Reference photos should be clear, frontal and >=112px."""
-    h = _file_hash(path)
+def enroll_image_bytes(
+    db: Session, faces, employee_id: str, data: bytes, *, label: str = "upload.jpg",
+) -> tuple[bool, str]:
+    """Embed the largest face from in-memory image bytes (no persistent photo file)."""
+    if not data:
+        return False, "empty image"
+    h = hashlib.sha256(data).hexdigest()
     embedding_model = getattr(faces, "embedding_model", INSIGHTFACE_EMBEDDING_MODEL)
     if db.query(EmployeeFace).filter_by(
         employee_id=employee_id, file_hash=h, embedding_model=embedding_model
     ).first():
         return True, "already enrolled"
-    img = cv2.imread(str(path))
+    arr = np.frombuffer(data, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
         return False, "unreadable image"
     scale = min(1.0, 2048.0 / max(img.shape[:2]))
@@ -187,10 +192,26 @@ def enroll_image(db: Session, faces, employee_id: str, path: Path) -> tuple[bool
     emb = faces.embed(recognition_img, d)
     if emb.size != 512:
         raise ValueError(f"InsightFace must return a 512-D embedding, got {emb.size}")
-    db.add(EmployeeFace(employee_id=employee_id, image_path=str(path), file_hash=h,
-                        embedding=emb.astype(np.float32).tobytes(), embedding_model=embedding_model,
-                        face_px=int(d.box[2]), quality=float(d.score)))
+    safe_label = Path(label).name or "upload.jpg"
+    db.add(EmployeeFace(
+        employee_id=employee_id,
+        image_path=f"(in-memory)/{safe_label}",
+        file_hash=h,
+        embedding=emb.astype(np.float32).tobytes(),
+        embedding_model=embedding_model,
+        face_px=int(d.box[2]),
+        quality=float(d.score),
+    ))
     return True, "enrolled"
+
+
+def enroll_image(db: Session, faces, employee_id: str, path: Path) -> tuple[bool, str]:
+    """Embed the largest face found in a reference photo. Reference photos should be clear, frontal and >=112px."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return False, "unreadable image"
+    return enroll_image_bytes(db, faces, employee_id, data, label=Path(path).name)
 
 
 def enroll_directory(db: Session, faces, root: Path | None = None) -> dict:

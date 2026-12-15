@@ -29,8 +29,9 @@ _TERMINAL_JOB_STATUSES = frozenset({
     "completed", "completed_with_errors", "failed", "cancelled",
 })
 _CLEANED_PREFIX = "(cleaned)"
-ORPHAN_MAX_AGE_S = 24 * 3600
-ORPHAN_SCAN_INTERVAL_S = 3600
+# Abandoned upload/chunk trees (no active job) are removed after this age so disk does not fill.
+ORPHAN_MAX_AGE_S = 2 * 3600
+ORPHAN_SCAN_INTERVAL_S = 15 * 60
 
 
 def temp_processing_dir() -> Path:
@@ -160,6 +161,49 @@ def _preparation_id(job: VideoJob) -> str | None:
     return None
 
 
+def _tokens_from_job_params(job: VideoJob) -> set[str]:
+    params = job.params if isinstance(job.params, dict) else {}
+    tokens: set[str] = set()
+    prep = _preparation_id(job)
+    if prep:
+        tokens.add(prep)
+    for key in ("temp_storage_tokens", "upload_session_ids"):
+        raw = params.get(key) or ()
+        if isinstance(raw, str):
+            raw = [raw]
+        for item in raw:
+            if isinstance(item, str) and _HEX32.fullmatch(item):
+                tokens.add(item)
+    return tokens
+
+
+def _tokens_from_media_path(path: Path) -> set[str]:
+    """Walk every ancestor so upload_<session>/source_*/cam/chunk.mp4 is found."""
+    tokens: set[str] = set()
+    for candidate in (path, *path.parents):
+        token = _token_from_name(candidate.name)
+        if token:
+            tokens.add(token)
+        # Stop once we leave known temp roots.
+        if not is_temp_processing_path(candidate):
+            break
+    return tokens
+
+
+def _scoped_temp_dirs_for_token(token: str) -> list[Path]:
+    return [
+        temp_chunks_dir() / f"upload_{token}",
+        temp_chunks_dir() / f"auto_{token}",
+        temp_chunks_dir() / f"batch_{token}",
+        legacy_chunks_rebuilt_dir() / f"upload_{token}",
+        legacy_chunks_rebuilt_dir() / f"auto_{token}",
+        legacy_chunks_rebuilt_dir() / f"batch_{token}",
+        Path(settings.upload_staging_dir) / ".upload_sessions" / token,
+        Path(settings.upload_staging_dir) / f".upload_{token}",
+        Path(settings.upload_staging_dir) / ".upload_batches" / token,
+    ]
+
+
 def collect_job_temp_targets(job: VideoJob, videos: list[JobVideo] | None = None) -> dict:
     """Disk targets tied to one analysis job (chunk trees, upload session, originals)."""
     videos = list(videos if videos is not None else (job.videos or []))
@@ -167,21 +211,7 @@ def collect_job_temp_targets(job: VideoJob, videos: list[JobVideo] | None = None
     dirs: list[Path] = []
     files: list[Path] = []
 
-    if prep:
-        dirs.extend([
-            temp_chunks_dir() / f"upload_{prep}",
-            temp_chunks_dir() / f"auto_{prep}",
-            temp_chunks_dir() / f"batch_{prep}",
-            legacy_chunks_rebuilt_dir() / f"upload_{prep}",
-            legacy_chunks_rebuilt_dir() / f"auto_{prep}",
-            Path(settings.upload_staging_dir) / ".upload_sessions" / prep,
-            Path(settings.upload_staging_dir) / f".upload_{prep}",
-            Path(settings.upload_staging_dir) / ".upload_batches" / prep,
-        ])
-
-    related_tokens: set[str] = set()
-    if prep:
-        related_tokens.add(prep)
+    related_tokens = _tokens_from_job_params(job)
 
     for video in videos:
         if not is_temp_processing_path(video.path):
@@ -191,49 +221,46 @@ def collect_job_temp_targets(job: VideoJob, videos: list[JobVideo] | None = None
         if path.suffix.lower() == ".mp4":
             # Chunk manifests sit beside the media.
             files.append(path.with_suffix(path.suffix + ".manifest.json"))
-            for manifest in path.parent.glob("*.manifest.json"):
-                files.append(manifest)
-        # Prefer removing the job-scoped parent (upload_*/auto_*/batch_*) when identifiable.
-        parent = path.parent
-        for candidate in (parent, parent.parent):
+            try:
+                for manifest in path.parent.glob("*.manifest.json"):
+                    files.append(manifest)
+            except OSError:
+                pass
+        related_tokens.update(_tokens_from_media_path(path))
+        # Prefer removing the job-scoped upload_*/auto_*/batch_* tree when identifiable.
+        for candidate in (path, *path.parents):
             name = candidate.name.lower()
-            token = _token_from_name(name)
-            if token:
-                related_tokens.add(token)
             if name.startswith(("upload_", "auto_", "batch_")):
                 dirs.append(candidate)
                 break
-            if name.startswith("source_"):
+            if name.startswith("source_") and is_temp_processing_path(candidate.parent):
                 dirs.append(candidate.parent)
                 break
-        else:
-            if is_temp_processing_path(parent):
-                dirs.append(parent)
+            if not is_temp_processing_path(candidate):
+                break
 
     # Originals under temp_processing/sources or legacy upload_staging/sources for related tokens.
     for token in related_tokens:
+        dirs.extend(_scoped_temp_dirs_for_token(token))
         for root in (temp_sources_dir(), Path(settings.upload_staging_dir) / "sources"):
             if not root.is_dir():
                 continue
-            for entry in root.iterdir():
+            try:
+                entries = list(root.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
                 if token in entry.name:
                     if entry.is_dir():
                         dirs.append(entry)
                     else:
                         files.append(entry)
-        dirs.extend([
-            temp_chunks_dir() / f"upload_{token}",
-            temp_chunks_dir() / f"auto_{token}",
-            temp_chunks_dir() / f"batch_{token}",
-            Path(settings.upload_staging_dir) / ".upload_batches" / token,
-            Path(settings.upload_staging_dir) / f".upload_{token}",
-        ])
 
-    # Upload-session state lists absolute originals/chunks — prefer wiping the whole session tree.
-    if prep:
+    # Upload-session state lists absolute originals/chunks — wipe whole session trees.
+    for token in related_tokens:
         try:
             from ..video import upload_sessions
-            state = upload_sessions.read_state(prep)
+            state = upload_sessions.read_state(token)
             for key in ("originals", "chunks", "manifests"):
                 for item in state.get(key) or []:
                     if is_temp_processing_path(item):
@@ -242,6 +269,9 @@ def collect_job_temp_targets(job: VideoJob, videos: list[JobVideo] | None = None
                 original = file_info.get("original_path")
                 if original and is_temp_processing_path(original):
                     files.append(Path(original))
+                for chunk in file_info.get("chunks") or []:
+                    if is_temp_processing_path(chunk):
+                        files.append(Path(chunk))
         except Exception:
             pass
 
@@ -249,6 +279,7 @@ def collect_job_temp_targets(job: VideoJob, videos: list[JobVideo] | None = None
         "dirs": _unique_paths(dirs),
         "files": _unique_paths(files),
         "preparation_id": prep,
+        "related_tokens": sorted(related_tokens),
     }
 
 
@@ -304,13 +335,17 @@ def cleanup_job_temp_storage(job_id: int, *, reason: str = "terminal", force: bo
         videos = db.query(JobVideo).filter_by(job_id=job_id).all()
         targets = collect_job_temp_targets(job, videos)
         prep = targets["preparation_id"]
+        related_tokens = list(targets.get("related_tokens") or [])
 
         # Prefer directory wipes (session + chunk trees) before individual files.
         removed_dir_paths: list[Path] = []
         for directory in targets["dirs"]:
             if _rmtree(directory):
                 removed_dirs.append(str(directory))
-                removed_dir_paths.append(directory.resolve())
+                try:
+                    removed_dir_paths.append(directory.resolve())
+                except OSError:
+                    removed_dir_paths.append(directory)
         for file_path in targets["files"]:
             try:
                 resolved = file_path.resolve()
@@ -334,19 +369,20 @@ def cleanup_job_temp_storage(job_id: int, *, reason: str = "terminal", force: bo
         scrubbed = scrub_job_temp_db_refs(db, job, videos)
         db.commit()
 
-        # Session state JSON + parts: delete_session when prep matches an upload session.
-        if prep:
+        # Session state JSON + parts for every token discovered from chunk paths / params.
+        from ..video import upload_sessions
+        for token in related_tokens:
             try:
-                from ..video import upload_sessions
-                session_dir = Path(settings.upload_staging_dir) / ".upload_sessions" / prep
-                if session_dir.exists() or (temp_chunks_dir() / f"upload_{prep}").exists():
-                    upload_sessions.delete_session(prep, wait_s=2.0)
+                session_dir = Path(settings.upload_staging_dir) / ".upload_sessions" / token
+                chunk_dir = temp_chunks_dir() / f"upload_{token}"
+                if session_dir.exists() or chunk_dir.exists():
+                    upload_sessions.delete_session(token, wait_s=2.0)
             except Exception:
-                log.exception("upload session cleanup failed for job %s prep %s", job_id, prep)
+                log.exception("upload session cleanup failed for job %s token %s", job_id, token)
 
-        # Job preparation progress file is ephemeral.
-        if prep:
-            prep_file = settings.data_dir / "job_preparations" / f"{prep}.json"
+        # Job preparation progress files are ephemeral.
+        for token in related_tokens:
+            prep_file = settings.data_dir / "job_preparations" / f"{token}.json"
             if prep_file.is_file():
                 try:
                     prep_file.unlink(missing_ok=True)
@@ -354,8 +390,8 @@ def cleanup_job_temp_storage(job_id: int, *, reason: str = "terminal", force: bo
                     pass
 
         log.info(
-            "job %s temp cleanup (%s): dirs=%d files=%d scrubbed=%d",
-            job_id, reason, len(removed_dirs), len(removed_files), scrubbed,
+            "job %s temp cleanup (%s): dirs=%d files=%d scrubbed=%d tokens=%s",
+            job_id, reason, len(removed_dirs), len(removed_files), scrubbed, related_tokens,
         )
         return {
             "job_id": job_id,
@@ -365,6 +401,7 @@ def cleanup_job_temp_storage(job_id: int, *, reason: str = "terminal", force: bo
             "removed_files": removed_files,
             "db_refs_scrubbed": scrubbed,
             "preparation_id": prep,
+            "related_tokens": related_tokens,
         }
 
 
@@ -407,6 +444,22 @@ def _token_from_name(name: str) -> str | None:
     if _HEX32.fullmatch(lower):
         return lower
     return None
+
+
+def discover_temp_tokens_from_paths(paths: Iterable[str | Path]) -> list[str]:
+    """Public helper: hex tokens embedded in temp chunk / upload paths."""
+    tokens: set[str] = set()
+    for raw in paths:
+        try:
+            path = Path(raw)
+        except TypeError:
+            continue
+        tokens.update(_tokens_from_media_path(path) if is_temp_processing_path(path) else ())
+        for part in path.parts:
+            token = _token_from_name(part)
+            if token:
+                tokens.add(token)
+    return sorted(tokens)
 
 
 def cleanup_orphaned_temp_storage(max_age_s: float = ORPHAN_MAX_AGE_S) -> dict:
