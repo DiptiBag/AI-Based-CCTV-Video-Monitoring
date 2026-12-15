@@ -1,0 +1,11 @@
+# ByteTrack settings tuned for CCTV with many stationary people.
+# track_buffer is in sampled frames; PersonTracker scales it from a 90s wall-clock target
+# so higher sample_fps does not silently shorten identity retention.
+# Lower match / new-track thresholds keep seated and near-still people on the same ID.
+tracker_type: bytetrack
+track_high_thresh: 0.35
+track_low_thresh: 0.10
+new_track_thresh: 0.35
+track_buffer: 90       # baseline frames (~90 s at 1 FPS); runtime scales with sample_fps
+match_thresh: 0.70
+fuse_score: true
