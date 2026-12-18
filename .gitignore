@@ -1,6 +1,14 @@
 .env
+
+# Python cache
 __pycache__/
+*.pyc
 .pytest_cache/
+
+# Python virtual environment
+.venv/
+
+# Data and generated files
 data/evidence/
 data/logs/
 data/reports/
@@ -10,16 +18,14 @@ data/processed_videos/
 data/upload_staging/
 data/video_uploads/
 data/tmp_job*/
+data/reference_faces/*/
+
+# Ignore complete data directory
+data/
+
+# AI model files
 models/*.onnx
 models/*.pt
-data/reference_faces/*/
-.env
-
-.env
-.venv/
-data/
-__pycache__/
-*.pyc
 models/insightface/models/buffalo_l/
 models/yolo11m-pose_544x960_openvino_model/
 models/yolo11m-pose_960x864_openvino_model/
